@@ -1,0 +1,82 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum EmailStatus {
+  SCHEDULED
+  SENDING
+  SENT
+  FAILED
+  RESCHEDULED
+}
+
+model User {
+  id        String   @id @default(uuid())
+  googleId  String   @unique
+  name      String
+  email     String   @unique
+  avatarUrl String?
+  createdAt DateTime @default(now())
+
+  batches Batch[]
+}
+
+/// A Batch is one "Compose New Email" submission: one subject/body
+/// fanned out to N recipients, starting at a given time.
+model Batch {
+  id                   String   @id @default(uuid())
+  userId               String
+  user                 User     @relation(fields: [userId], references: [id])
+  subject              String
+  body                 String   @db.Text
+  startTime            DateTime
+  delayBetweenEmailsMs Int
+  hourlyLimit          Int
+  senderId             String
+  sender               Sender   @relation(fields: [senderId], references: [id])
+  createdAt            DateTime @default(now())
+
+  emails EmailJob[]
+}
+
+/// One row per recipient. jobId mirrors the BullMQ job id 1:1 and is
+/// the idempotency key: re-adding a job with the same id is a no-op.
+model EmailJob {
+  id           String      @id @default(uuid())
+  batchId      String
+  batch        Batch       @relation(fields: [batchId], references: [id])
+  senderId     String
+  sender       Sender      @relation(fields: [senderId], references: [id])
+  recipient    String
+  subject      String
+  body         String      @db.Text
+  scheduledFor DateTime
+  status       EmailStatus @default(SCHEDULED)
+  jobId        String      @unique
+  attempts     Int         @default(0)
+  lastError    String?
+  sentAt       DateTime?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@index([status])
+  @@index([senderId, status])
+}
+
+/// Sender mailboxes we round-robin across and rate-limit per-sender.
+model Sender {
+  id        String   @id @default(uuid())
+  name      String
+  fromEmail String   @unique
+  smtpUser  String
+  smtpPass  String
+  createdAt DateTime @default(now())
+
+  batches Batch[]
+  emails  EmailJob[]
+}
